@@ -1,0 +1,6 @@
+{
+  "name": "Soraia",
+  "description": "Minimalist knitwear and basics online shop featuring an interactive wardrobe rail, real-time Firestore inventory tracking, global DHL/FedEx/UPS shipping rates, multi-currency checkout, and Stripe/PayPal payment integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
