@@ -3,7 +3,7 @@ import {mkdirSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {createRequire} from 'node:module';
-import config from '../firebase-applet-config.json' with {type:'json'};
+import {getSoraiaFirestore} from './firebaseRuntime.ts';
 import {isMetric,METRICS,type Metric} from '../src/privacy/events.ts';
 import type {Settings} from './routes.ts';
 
@@ -23,12 +23,7 @@ export function sqliteCounters(file=join(homedir(),'.soraia-studio','measurement
   return {async increment(e,day){add.run(day%SLOTS,day,...METRICS.map(k=>Number(k===e)));},async recent(day){return recent(db.prepare('SELECT day,showroom_view,garment_inspection,item_added FROM counts').all() as Row[],day);}};
 }
 function firestoreCounters():Counters {
-  const connect=async()=>{
-    const [{initializeApp,getApps,applicationDefault},{getFirestore}]=await Promise.all([import('firebase-admin/app'),import('firebase-admin/firestore')]);
-    const name='soraia-measurement';
-    const app=getApps().find(a=>a.name===name)??initializeApp({credential:applicationDefault(),projectId:config.projectId},name);
-    return getFirestore(app,config.firestoreDatabaseId);
-  };
+  const connect=getSoraiaFirestore;
   let connection:ReturnType<typeof connect>|undefined;
   const db=()=>connection??=connect();
   return {async increment(e,day){const d=await db(),ref=d.collection('studioMetrics').doc(String(day%SLOTS));

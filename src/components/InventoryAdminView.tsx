@@ -1,29 +1,33 @@
+import {FulfillmentOperations} from './FulfillmentOperations';
 import { useMemo, useState } from 'react';
-import { Loader2, Minus, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
-import { GARMENT_SIZES, type GarmentSize } from '../data/catalog';
-import { ADMIN_EMAIL } from '../firebase';
+import { ShieldCheck } from 'lucide-react';
+import { GARMENT_SIZES } from '../data/catalog';
 import { useStore } from '../context/StoreContext';
+import {VariantInventory} from './VariantInventory';
 import type { OrderStatus } from '../types';
 
 export function InventoryAdminView() {
+  const { authReady, isAdmin } = useStore();
+  if (!authReady || !isAdmin) return null;
+  return <AuthorizedInventory />;
+}
+
+function AuthorizedInventory() {
   const {
-    user,
     isAdmin,
-    signInWithGoogle,
     products,
     isFirestoreSynced,
-    adjustStock,
-    restockAllCatalog,
     orders,
     updateOrderStatus,
     inventoryLogs,
+    user,
     formatMoney,
-    formatUsd,
   } = useStore();
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [dispatchTracking,setDispatchTracking] = useState<Record<string,string>>({});
   const metrics = useMemo(() => {
     let totalUnits = 0;
     let lowStockSkus = 0;
@@ -73,42 +77,8 @@ export function InventoryAdminView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {!user ? (
-            <button
-              type="button"
-              onClick={() => void signInWithGoogle()}
-              className="px-5 py-2.5 text-xs font-medium bg-[#18181A] text-white hover:bg-[#2F2F33] transition-colors cursor-pointer"
-            >
-              Sign in as Studio Admin
-            </button>
-          ) : isAdmin ? (
-            <>
-              {!isFirestoreSynced && <span>Initialize stock in the catalog desk first.</span>}
-              <button
-                type="button"
-                disabled={busyKey !== null}
-                onClick={() =>
-                  void handleAction(
-                    'restock',
-                    restockAllCatalog,
-                    'Replenished all low and sold-out sizes across the studio rail.',
-                  )
-                }
-                className="px-4 py-2.5 text-xs font-medium border border-[#18181A] bg-white text-[#18181A] hover:bg-[#F4F2EC] disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer"
-              >
-                {busyKey === 'restock' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-3.5 h-3.5" />
-                )}
-                <span>Restock low sizes</span>
-              </button>
-            </>
-          ) : (
-            <span className="text-xs text-[#63605B]">
-              Read-only preview · Sign in as {ADMIN_EMAIL} to modify stock
-            </span>
-          )}
+          {!isFirestoreSynced && <span>Initialize stock in the catalog desk first.</span>}
+
         </div>
       </div>
 
@@ -163,117 +133,10 @@ export function InventoryAdminView() {
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[#E2DED5] bg-[#FAF9F5] text-xs text-[#63605B]">
-                <th className="py-3.5 px-6 font-medium">Garment &amp; SKU</th>
-                <th className="py-3.5 px-4 font-medium">Unit Price</th>
-                {GARMENT_SIZES.map((s) => (
-                  <th key={s} className="py-3.5 px-3 font-medium text-center font-mono">
-                    {s}
-                  </th>
-                ))}
-                <th className="py-3.5 px-6 font-medium text-right">Total</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EFECE5] text-sm">
-              {products.map((product) => {
-                const rowTotal = GARMENT_SIZES.reduce(
-                  (sum, s) => sum + (product.stockBySize[s] ?? 0),
-                  0,
-                );
-                return (
-                  <tr key={product.id} className="hover:bg-[#FAF9F5]/70">
-                    <td className="py-4 px-6">
-                      <div className="flex items-center gap-3.5">
-                        <div className="w-10 h-12 bg-[#F4F2EC] border border-[#E8E4DC] shrink-0 flex items-center justify-center p-0.5">
-                          <img
-                            src={product.imageUrl}
-                            alt={product.name}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-contain mix-blend-multiply"
-                          />
-                        </div>
-                        <div>
-                          <p className="font-serif text-lg text-[#18181A] leading-tight">
-                            {product.name}
-                          </p>
-                          <p className="font-mono text-[11px] text-[#63605B] mt-0.5">
-                            {product.sku} · {product.category}
-                          </p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-4 px-4 font-mono text-xs text-[#18181A] tabular-nums whitespace-nowrap">
-                      {formatUsd(product.priceUsd)}
-                    </td>
-                    {GARMENT_SIZES.map((size: GarmentSize) => {
-                      const qty = product.stockBySize[size] ?? 0;
-                      const cellKey = `${product.id}-${size}`;
-                      const tone =
-                        qty === 0
-                          ? 'text-[#B42318]'
-                          : qty <= 3
-                            ? 'text-[#9A5B13]'
-                            : 'text-[#18181A]';
-                      return (
-                        <td key={size} className="py-4 px-2 text-center">
-                          <div className="inline-flex items-center border border-[#E2DED5] bg-white">
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                disabled={qty <= 0 || busyKey === cellKey}
-                                aria-label={`Decrease ${product.name} size ${size}`}
-                                onClick={() =>
-                                  void handleAction(
-                                    cellKey,
-                                    () => adjustStock(product.id, size, -1),
-                                    `Updated ${product.name} (${size}) stock.`,
-                                  )
-                                }
-                                className="w-7 h-8 flex items-center justify-center text-[#63605B] hover:text-[#18181A] hover:bg-[#F4F2EC] disabled:opacity-30 cursor-pointer"
-                              >
-                                <Minus className="w-3 h-3" />
-                              </button>
-                            )}
-                            <span
-                              className={`w-8 text-center font-mono text-xs font-medium tabular-nums ${tone}`}
-                            >
-                              {qty}
-                            </span>
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                disabled={busyKey === cellKey}
-                                aria-label={`Increase ${product.name} size ${size}`}
-                                onClick={() =>
-                                  void handleAction(
-                                    cellKey,
-                                    () => adjustStock(product.id, size, 1),
-                                    `Updated ${product.name} (${size}) stock.`,
-                                  )
-                                }
-                                className="w-7 h-8 flex items-center justify-center text-[#63605B] hover:text-[#18181A] hover:bg-[#F4F2EC] disabled:opacity-30 cursor-pointer"
-                              >
-                                <Plus className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      );
-                    })}
-                    <td className="py-4 px-6 text-right font-mono text-sm font-medium text-[#18181A] tabular-nums">
-                      {rowTotal}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        {products.map(p=><VariantInventory key={p.id} product={p}/>)}
       </div>
 
+      {user && <FulfillmentOperations key={user.uid} uid={user.uid}/> }
       {/* Admin Fulfillment Queue & Stock Audit Trail */}
       {isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-7">
@@ -285,7 +148,7 @@ export function InventoryAdminView() {
 
             {orders.length === 0 ? (
               <p className="p-6 text-sm text-[#63605B]">
-                No customer orders yet. Place a sandbox Stripe or PayPal order to test fulfillment updates.
+                No confirmed orders are waiting for fulfillment.
               </p>
             ) : (
               <div className="divide-y divide-[#EFECE5]">
@@ -304,27 +167,13 @@ export function InventoryAdminView() {
                       </p>
                     </div>
                     <div className="flex items-center gap-3">
-                      <label htmlFor={`status-${order.id}`} className="sr-only">
-                        Order status
-                      </label>
-                      <select
-                        id={`status-${order.id}`}
-                        value={order.status}
-                        disabled={busyKey === `ord-${order.id}`}
-                        onChange={(e) =>
-                          void handleAction(
-                            `ord-${order.id}`,
-                            () => updateOrderStatus(order.id, e.target.value as OrderStatus),
-                            `Order ${order.orderNumber} marked as ${e.target.value}.`,
-                          )
-                        }
-                        className="h-9 px-3 bg-[#FAF9F5] border border-[#D8D4CB] text-xs font-medium text-[#18181A] cursor-pointer"
-                      >
-                        <option value="confirmed">Confirmed</option>
-                        <option value="packed">Packed</option>
-                        <option value="shipped">In Transit</option>
-                        <option value="delivered">Delivered</option>
-                      </select>
+                      <span className="text-xs">{order.paymentReview?'Payment review: dispatch on hold':order.status}</span>
+                      {!order.paymentReview && order.status==='packed' && <label className="text-xs">Carrier tracking
+                        <input aria-label="Carrier tracking" maxLength={70} value={dispatchTracking[order.id]||''} onChange={e=>setDispatchTracking(t=>({...t,[order.id]:e.target.value}))} className="border w-36 block px-2 py-1"/>
+                      </label>}
+                      {!order.paymentReview && ['confirmed','packed','shipped'].includes(order.status) && <button type="button" disabled={busyKey===`ord-${order.id}`||(order.status==='packed'&&!dispatchTracking[order.id]?.trim())}
+                        onClick={()=>{const next:OrderStatus=order.status==='confirmed'?'packed':order.status==='packed'?'shipped':'delivered';void handleAction(`ord-${order.id}`,()=>updateOrderStatus(order.id,next,dispatchTracking[order.id]),`Order marked ${next}.`);}}
+                        className="border px-3 py-2 text-xs disabled:opacity-40">{order.status==='confirmed'?'Mark packed':order.status==='packed'?'Confirm carrier handoff':'Confirm delivery'}</button>}
                     </div>
                   </div>
                 ))}
@@ -360,7 +209,7 @@ export function InventoryAdminView() {
                       >
                         {log.delta > 0 ? `+${log.delta}` : log.delta}
                       </span>
-                      <p className="text-[11px] text-[#63605B]">Bal: {log.newStock}</p>
+                      <p className="text-[11px] text-[#63605B]">{log.reason === 'allocate_colors' ? 'Allocation' : 'Bal: '+log.newStock}</p>
                     </div>
                   </li>
                 ))}

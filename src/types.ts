@@ -50,13 +50,10 @@ export interface ShippingQuoteResponse {
   rates: CarrierRate[];
 }
 
-export interface PaymentConfig {
-  stripeMode: 'live' | 'sandbox';
-  paypalMode: 'live' | 'sandbox';
-  freeShippingThresholdUsd: number;
-}
+export type StripeMode = 'live' | 'test' | 'sandbox';
 
-export type OrderStatus = 'confirmed' | 'packed' | 'shipped' | 'delivered';
+export interface PaymentConfig {sandboxPromo?:boolean;countryCode?:string;enabled:boolean;providers:{stripe:boolean;paypal:boolean};mode:'live'|'test'}
+export type OrderStatus = 'confirmed' | 'packed' | 'shipped' | 'delivered' | 'refunded';
 
 export interface OrderLineItem {
   productId: string;
@@ -86,6 +83,9 @@ export interface OrderRecord {
   paymentProvider: 'stripe' | 'paypal';
   paymentMode: 'live' | 'sandbox';
   paymentReference: string;
+  paymentReview?: boolean;
+  taxLocal?: number;
+  taxIncludedLocal?: number;
   status: OrderStatus;
   items: OrderLineItem[];
   createdAt?: unknown;
@@ -99,7 +99,7 @@ export interface InventoryLogRecord {
   size: GarmentSize;
   delta: number;
   newStock: number;
-  reason: 'order_purchase' | 'admin_adjust' | 'admin_restock';
+  reason: 'order_purchase' | 'admin_adjust' | 'admin_restock' | 'allocate_colors';
   actorUid: string;
   actorEmail: string;
   createdAt?: unknown;

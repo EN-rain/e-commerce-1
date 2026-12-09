@@ -1,237 +1,35 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global default-deny safety net
-    match /{document=**} {
-      allow read, write: if false;
+    // Products contain storefront catalog data only. No private costs, supplier
+    // information or customer data belong in these public documents.
+    // Orders: immutable userId is set only by the trusted payment backend.
+    // Staff role markers are administered by a trusted operator through IAM.
+    function signedIn() { return request.auth != null; }
+    function stockStaff() {
+      return signedIn() && request.auth.token.email_verified == true &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
-
-    // --- Global Hardened Primitives ---
-    function isValidId(id) {
-      return id is string && id.size() >= 2 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    match /products/{id} {
+      allow get, list: if true;
+      allow write: if false;
     }
-
-    function incoming() {
-      return request.resource.data;
+    match /orders/{id} {
+      allow read: if stockStaff() || (signedIn() && resource.data.userId == request.auth.uid);
+      // Creation, payment, inventory, shipping and refunds are server operations.
+      allow write: if false;
     }
-
-    function existing() {
-      return resource.data;
+    match /inventoryLogs/{id} {
+      allow read: if stockStaff();
+      allow write: if false;
     }
-
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isAdmin() {
-      return isVerified() && (
-        request.auth.token.email == 'charmingpinkelf@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
-    }
-
-    function isValidStockMap(stock) {
-      return stock is map
-        && stock.keys().hasAll(['XS', 'S', 'M', 'L', 'XL'])
-        && stock.keys().hasOnly(['XS', 'S', 'M', 'L', 'XL'])
-        && stock.XS is int && stock.XS >= 0 && stock.XS <= 9999
-        && stock.S is int && stock.S >= 0 && stock.S <= 9999
-        && stock.M is int && stock.M >= 0 && stock.M <= 9999
-        && stock.L is int && stock.L >= 0 && stock.L <= 9999
-        && stock.XL is int && stock.XL >= 0 && stock.XL <= 9999;
-    }
-
-    function isStockDecrementOnly(nextStock, prevStock) {
-      return nextStock.XS <= prevStock.XS
-        && nextStock.S <= prevStock.S
-        && nextStock.M <= prevStock.M
-        && nextStock.L <= prevStock.L
-        && nextStock.XL <= prevStock.XL
-        && (
-          nextStock.XS < prevStock.XS ||
-          nextStock.S < prevStock.S ||
-          nextStock.M < prevStock.M ||
-          nextStock.L < prevStock.L ||
-          nextStock.XL < prevStock.XL
-        );
-    }
-
-    function isValidProduct(data) {
-      return data.keys().hasAll([
-          'id', 'sku', 'name', 'category', 'priceUsd', 'weightGrams',
-          'fabric', 'gsm', 'origin', 'fitNotes', 'careNote',
-          'backDetailTitle', 'backDetailNotes', 'imageUrl',
-          'colorways', 'measurements', 'stockBySize', 'sortOrder', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'sku', 'name', 'category', 'priceUsd', 'weightGrams',
-          'fabric', 'gsm', 'origin', 'fitNotes', 'careNote',
-          'backDetailTitle', 'backDetailNotes', 'imageUrl',
-          'colorways', 'measurements', 'stockBySize', 'sortOrder', 'updatedAt'
-        ])
-        && isValidId(data.id)
-        && data.sku is string && data.sku.size() >= 3 && data.sku.size() <= 32
-        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
-        && data.category in ['Knitwear', 'Jersey', 'Outerwear']
-        && data.priceUsd is number && data.priceUsd > 0 && data.priceUsd <= 10000
-        && data.weightGrams is number && data.weightGrams >= 50 && data.weightGrams <= 10000
-        && data.fabric is string && data.fabric.size() >= 2 && data.fabric.size() <= 160
-        && data.gsm is number && data.gsm >= 50 && data.gsm <= 2000
-        && data.origin is string && data.origin.size() >= 2 && data.origin.size() <= 120
-        && data.fitNotes is string && data.fitNotes.size() <= 240
-        && data.careNote is string && data.careNote.size() <= 200
-        && data.backDetailTitle is string && data.backDetailTitle.size() <= 120
-        && data.backDetailNotes is string && data.backDetailNotes.size() <= 280
-        && data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 256
-        && data.colorways is list && data.colorways.size() >= 1 && data.colorways.size() <= 8
-        && data.colorways[0] is map
-        && data.measurements is map && data.measurements.keys().hasOnly(['XS', 'S', 'M', 'L', 'XL'])
-        && isValidStockMap(data.stockBySize)
-        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidAddress(addr) {
-      return addr is map
-        && addr.keys().hasAll(['line1', 'city', 'postalCode', 'countryCode', 'countryName'])
-        && addr.keys().hasOnly(['line1', 'city', 'postalCode', 'countryCode', 'countryName'])
-        && addr.line1 is string && addr.line1.size() >= 3 && addr.line1.size() <= 160
-        && addr.city is string && addr.city.size() >= 1 && addr.city.size() <= 80
-        && addr.postalCode is string && addr.postalCode.size() >= 2 && addr.postalCode.size() <= 24
-        && addr.countryCode is string && addr.countryCode.size() == 2
-        && addr.countryName is string && addr.countryName.size() >= 2 && addr.countryName.size() <= 80;
-    }
-
-    function isValidOrder(data) {
-      return data.keys().hasAll([
-          'id', 'orderNumber', 'userId', 'customerEmail', 'customerName',
-          'shippingAddress', 'carrierName', 'trackingCode', 'currency',
-          'subtotalLocal', 'shippingLocal', 'dutyLocal', 'totalLocal',
-          'paymentProvider', 'paymentMode', 'paymentReference',
-          'status', 'items', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'orderNumber', 'userId', 'customerEmail', 'customerName',
-          'shippingAddress', 'carrierName', 'trackingCode', 'currency',
-          'subtotalLocal', 'shippingLocal', 'dutyLocal', 'totalLocal',
-          'paymentProvider', 'paymentMode', 'paymentReference',
-          'status', 'items', 'createdAt', 'updatedAt'
-        ])
-        && isValidId(data.id)
-        && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 32
-        && data.userId is string && data.userId.size() >= 6 && data.userId.size() <= 128
-        && data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 160
-        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120
-        && isValidAddress(data.shippingAddress)
-        && data.carrierName is string && data.carrierName.size() >= 2 && data.carrierName.size() <= 80
-        && data.trackingCode is string && data.trackingCode.size() >= 4 && data.trackingCode.size() <= 64
-        && data.currency in ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD']
-        && data.subtotalLocal is number && data.subtotalLocal >= 0 && data.subtotalLocal <= 10000000
-        && data.shippingLocal is number && data.shippingLocal >= 0 && data.shippingLocal <= 1000000
-        && data.dutyLocal is number && data.dutyLocal >= 0 && data.dutyLocal <= 1000000
-        && data.totalLocal is number && data.totalLocal > 0 && data.totalLocal <= 12000000
-        && data.paymentProvider in ['stripe', 'paypal']
-        && data.paymentMode in ['live', 'sandbox']
-        && data.paymentReference is string && data.paymentReference.size() >= 4 && data.paymentReference.size() <= 128
-        && data.status in ['confirmed', 'packed', 'shipped', 'delivered']
-        && data.items is list && data.items.size() >= 1 && data.items.size() <= 25
-        && data.items[0] is map
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidInventoryLog(data) {
-      return data.keys().hasAll([
-          'productId', 'productName', 'size', 'delta', 'newStock',
-          'reason', 'actorUid', 'actorEmail', 'createdAt'
-        ])
-        && data.keys().hasOnly([
-          'productId', 'productName', 'size', 'delta', 'newStock',
-          'reason', 'actorUid', 'actorEmail', 'createdAt'
-        ])
-        && isValidId(data.productId)
-        && data.productName is string && data.productName.size() >= 2 && data.productName.size() <= 120
-        && data.size in ['XS', 'S', 'M', 'L', 'XL']
-        && data.delta is int && data.delta >= -500 && data.delta <= 500 && data.delta != 0
-        && data.newStock is int && data.newStock >= 0 && data.newStock <= 9999
-        && data.reason in ['order_purchase', 'admin_adjust', 'admin_restock']
-        && data.actorUid is string && data.actorUid == request.auth.uid
-        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
-        && data.createdAt is timestamp;
-    }
-
-    // --- Collection: /products/{productId} ---
-    match /products/{productId} {
-      // Public storefront catalog (contains zero PII)
-      allow get: if isValidId(productId);
-      allow list: if true;
-
-      // Server-side catalog desk owns product identity, pricing, and creation.
-      // Firebase Admin SDK writes use IAM. Browser clients may change stock only.
-      allow create, delete: if false;
-      allow update: if isVerified()
-        && isValidId(productId)
-        && isValidProduct(incoming())
-        && incoming().id == existing().id
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['stockBySize', 'updatedAt'])
-        && (isAdmin() || isStockDecrementOnly(incoming().stockBySize, existing().stockBySize));
-    }
-
-    // --- Collection: /orders/{orderId} ---
-    match /orders/{orderId} {
-      // Strict owner & admin PII isolation
-      allow get: if isSignedIn()
-        && isValidId(orderId)
-        && (existing().userId == request.auth.uid || isAdmin());
-
-      allow list: if isSignedIn()
-        && (resource.data.userId == request.auth.uid || isAdmin());
-
-      allow create: if isVerified()
-        && isValidId(orderId)
-        && isValidOrder(incoming())
-        && incoming().id == orderId
-        && incoming().userId == request.auth.uid
-        && incoming().status == 'confirmed'
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-
-      allow update: if isVerified()
-        && isValidId(orderId)
-        && isValidOrder(incoming())
-        && isAdmin()
-        && incoming().id == existing().id
-        && incoming().userId == existing().userId
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'trackingCode', 'updatedAt']);
-
-      allow delete: if false;
-    }
-
-    // --- Collection: /inventoryLogs/{logId} ---
-    match /inventoryLogs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
-
-      allow create: if isVerified()
-        && isValidId(logId)
-        && isValidInventoryLog(incoming())
-        && incoming().createdAt == request.time
-        && (isAdmin() || incoming().reason == 'order_purchase');
-
-      allow update, delete: if false;
-    }
-
-    // --- Collection: /admins/{uid} ---
     match /admins/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
-      allow list, create, update, delete: if false;
+      allow get: if signedIn() && request.auth.uid == uid && request.auth.token.email_verified == true;
+      allow list, write: if false;
     }
+    // Includes payments, checkout reservations, stock mutations, metrics, studio
+    // credentials, provider receipts and the mail outbox. IAM, not these rules,
+    // governs trusted server SDK access.
+    match /{document=**} { allow read, write: if false; }
   }
 }

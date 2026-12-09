@@ -10,7 +10,8 @@ interface NavbarProps {
 }
 
 export function Navbar({ activeView, onNavigate, onOpenBag }: NavbarProps) {
-  const { cartCount, isAdmin } = useStore();
+  const { authReady, cartCount, isAdmin } = useStore();
+  const canOpenInventory = authReady && isAdmin;
   const [bagPulse, setBagPulse] = useState(false);
 
   useEffect(() => {
@@ -79,7 +80,7 @@ export function Navbar({ activeView, onNavigate, onOpenBag }: NavbarProps) {
           >
             Orders
           </button>
-          {isAdmin && <button
+           {canOpenInventory && <button
             type="button"
             onClick={() => onNavigate('inventory')}
             className={`whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer border-b ${
@@ -132,7 +133,7 @@ export function Navbar({ activeView, onNavigate, onOpenBag }: NavbarProps) {
         >
           Orders
         </button>
-        {isAdmin && <button
+         {canOpenInventory && <button
           type="button"
           onClick={() => onNavigate('inventory')}
           className={`whitespace-nowrap shrink-0 ${activeView === 'inventory' ? 'text-[#0D0D0D] font-medium' : ''}`}

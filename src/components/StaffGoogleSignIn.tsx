@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { initializeApp, getApps } from 'firebase/app';
-import { GoogleAuthProvider, initializeAuth, inMemoryPersistence, browserPopupRedirectResolver, signInWithPopup } from 'firebase/auth';
-import config from '../../firebase-applet-config.json';
+import { GoogleAuthProvider, initializeAuth, inMemoryPersistence, connectAuthEmulator, browserPopupRedirectResolver, signInWithPopup } from 'firebase/auth';
+import {firebaseSettings,initializeStoreAppCheck} from '../firebaseClientConfig';
 import {STAFF_SIGN_IN} from '../../studio/paths';
 
 // Keep this exchange separate from the storefront user's persistent login.
 const name='soraia-desk-sign-in';
-const app=getApps().find(app=>app.name===name)??initializeApp(config,name);
+const app=getApps().find(app=>app.name===name)??initializeApp(firebaseSettings.config,name);
+initializeStoreAppCheck(app);
 const auth=initializeAuth(app,{persistence:inMemoryPersistence,popupRedirectResolver:browserPopupRedirectResolver});
+if(firebaseSettings.emulator)connectAuthEmulator(auth,'http://127.0.0.1:9099',{disableWarnings:true});
 const provider=new GoogleAuthProvider();
 provider.setCustomParameters({prompt:'select_account'});
 

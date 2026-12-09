@@ -42,6 +42,8 @@ export interface Product {
   colorways: GarmentColorway[];
   measurements: Record<GarmentSize, SizeMeasurement>;
   stockBySize: Record<GarmentSize, number>;
+  /** Absent on legacy stock. Staff must explicitly allocate before checkout. */
+  stockByColorway?: Record<string, Record<GarmentSize, number>>;
   sortOrder: number;
 }
 
@@ -70,7 +72,7 @@ export const BASELINE_FX_RATES: Record<CurrencyCode, number> = {
   AUD: 1.53,
 };
 
-export const INITIAL_CATALOG: Product[] = [
+const EXAMPLE_CATALOG: Product[] = [
   {
     id: 'merino-ribbed-crew',
     sku: 'SOR-KN-01',
@@ -282,6 +284,9 @@ export const INITIAL_CATALOG: Product[] = [
     sortOrder: 6,
   },
 ];
+
+// These are synthetic showroom/demo counts only; never hydrate real inventory from them.
+export const INITIAL_CATALOG:Product[]=EXAMPLE_CATALOG.map(p=>({...p,stockByColorway:Object.fromEntries(p.colorways.map((c,i)=>[c.id,Object.fromEntries(GARMENT_SIZES.map(s=>[s,Math.floor(p.stockBySize[s]/p.colorways.length)+(i<p.stockBySize[s]%p.colorways.length?1:0)])) as Record<GarmentSize,number>]))}));
 
 export interface CountryShippingProfile {
   code: string;

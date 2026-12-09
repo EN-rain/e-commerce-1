@@ -1,0 +1,37 @@
+# Soraia checkout
+
+**Keep checkout off until merchant staging is signed off.** Browsing and the bag work without a payment account. A Firebase login does not configure a merchant account or a legal shipping lane. Prices charged are USD; other display currencies are estimates. This is not a global delivery or multicurrency settlement implementation.
+
+For the optional 100% local promo and simulated $1 card authorization, see [Sandbox checkout rehearsal](SANDBOX-PROMO.md).
+
+## Open a test lane first
+
+1. Use separate Firebase projects/databases, provider accounts, webhook secrets and domains for staging and production. Set the verified web Firebase, App Check and server ADC target as documented in OPERATIONS.md. Deploy reviewed Firestore rules to the **same named database**; never rely on frontend visibility or a staff URL. Allocate actual size/color stock and a physical shipping weight for every sellable variant.
+2. Set server-only `SORAIA_PAYMENT_MODE=test` and canonical `SORAIA_CHECKOUT_ORIGIN=https://your-staging-host` (no slash/path). Use the same canonical origin for the storefront and the API. No credentials belong in Git, browser storage, a URL, or any variable prefixed `VITE_`.
+3. Enable only merchant methods you can actually acquire and settle in your country. For Stripe set `STRIPE_SECRET_KEY` (test key) and that endpoint's `STRIPE_WEBHOOK_SECRET`. Register `POST /api/webhooks/stripe` for `checkout.session.completed`, `checkout.session.expired`, `checkout.session.async_payment_succeeded`, `charge.refunded`, `refund.created` and `refund.updated`. Hosted card collection only. The endpoint verifies signatures against the original raw bytes. [Stripe fulfillment guide](https://docs.stripe.com/checkout/fulfillment), [webhook signatures](https://docs.stripe.com/webhooks/signature).
+4. For PayPal set `PAYPAL_ENV=sandbox`, `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_MERCHANT_ID` (receiving merchant ID, not client ID) and `PAYPAL_WEBHOOK_ID`. Create the endpoint on the same PayPal REST app: `POST /api/webhooks/paypal` for `CHECKOUT.ORDER.APPROVED`, `PAYMENT.CAPTURE.COMPLETED` and `PAYMENT.CAPTURE.REFUNDED`. The server verifies delivery with PayPal and reads merchant, currency, order and capture data. Approval, a button click or a return URL is **not** payment. [Orders API](https://developer.paypal.com/api/orders/v2/), [verify webhook signatures](https://developer.paypal.com/docs/api/webhooks/v1/#verify-webhook-signature_post).
+5. Configure a reviewed operating identity, public terms, a supported domestic US-dollar delivery price and applicable tax policy in [STOREFRONT-LAUNCH.md](STOREFRONT-LAUNCH.md) and [FULFILLMENT.md](FULFILLMENT.md). Do not enable checkout just to see if a guessed tax rate works. Confirm receipts are deliverable from an authenticated domain; configure the worker and monitor outboxes. Then set `SORAIA_CHECKOUT_ENABLED=1` in **staging only**. `GET /api/payments/config` must report enabled, the correct country, and only the configured methods. It is an initial configuration check, not a live availability test.
+6. Using each provider's own sandbox, test all cases below on the actual staging host, real test App Check setup, Firebase and merchant account. Validate provider-side webhook delivery, buyer receipt, operations alerts, reconciliation and shipping workflow. Repeat with the merchant's approved release procedure before opening any live lane. Live requires live keys and endpoint IDs, `SORAIA_PAYMENT_MODE=live`, explicit carrier/tax/mail settings, production Firebase, and merchant signoff. Never mix test and live databases/credentials.
+
+## Settlement and recovery
+
+- Browser sends the garment/color/size/quantity and last seen price. The server reads authoritative product documents and validates stock and prices twice. Shipping and tax are signed against those lines and destination. Provider order, address, quote, stock reservation and amount are recorded before redirect. The stock hold lasts 65 minutes, with a 50-minute hosted capture window. An expired lease cannot displace another buyer's active reservation.
+- The browser generates a 256-bit per-checkout secret and keeps it in **this tab's session storage**. This is a guest capability; do not log, email, paste or expose it. Only its hash is used as the database key. A signed-in session additionally requires that user's verified Firebase ID token. The status route does not return contact details or cart contents. Closing the tab or using another device may lose guest status access; check the receipt or contact support. There is no public order-number lookup.
+- Verified capture, actual stock decrement, inventory logs, order, email job and tax job are written atomically. Duplicate callbacks converge on the recorded capture. No generated tracking numbers, no simulated card forms, no client-side order writes. Prompt staff to dispatch only from confirmed orders, not payer screenshots. Existing pending checkouts and callbacks must still be reconciled if new checkout is switched off.
+- A verified full refund restores stock at most once **before** shipment. Dispatched returns wait for physical inspection. A partial refund holds dispatch for review rather than blindly restoring units or reversing all tax. A paid order without stock is held for a human: review the private `checkoutAlerts` document, payment dashboard and order before replacing, cancelling or refunding it. This code records provider refunds; it **does not initiate money movement from staff UI**. Disputes, chargebacks, reversals, and refunds requiring individual-item/tax allocations also need merchant-side handling. Do not simply delete or edit payment records to resolve a discrepancy.
+- The API never logs customer input. Limit Firestore/service account access to private checkout/order/alert/outbox documents. Implement merchant-approved retention for abandoned sessions, archived orders, exceptions and operational logs; the expiring stock lease is **not** data deletion. Monitor callback failures, open paid mismatches and outbox jobs. Configure external shared rate limits at the deployment edge; in-memory limits are per instance.
+
+## Verification
+
+Local, no real money or provider credentials:
+
+```
+node --import tsx --test tests/checkout.test.ts tests/fulfillment.test.ts
+python tests/checkout-browser.py
+npm run lint
+npm run build
+```
+
+To exercise the actual Admin SDK with no cloud data, run `firebase emulators:exec --only firestore --project demo-soraia --config firebase.emulator.json "node --import tsx tests/checkout-ledger.emulator.ts"`. This explicitly requires a loopback Firestore emulator with the demo project; it tests contested reservations, replayed settlement, receipt and tax records, and refunded stock.
+
+The checkout tests use fixture providers and a serializable in-memory transaction adapter, including HTTP requests against the actual Express routes. Browser coverage exercises the real drawer in a fixture store. Neither proves provider account activation, installment/acquirer rules, actual App Check, live billing, a legally valid invoice or real-world delivery. On isolated staging also run strong-customer-authentication/3DS where applicable, decline, duplicate/reordered callbacks, concurrent final stock, expired offers, lost return/closed tab, abandoned checkout, partial/full refund, monitoring, worker delivery and rollback. Do not accept customer payments until the staging evidence and merchant approvals are available.

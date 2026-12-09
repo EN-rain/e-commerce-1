@@ -215,7 +215,9 @@ export function mountStudio(app:Express,cfg?:Settings){
      const photo=(b.photo??'').trim(), fabric=(b.fabric??'').trim(), originName=(b.origin??'').trim();
      if((photo&&!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,89}\.(?:webp|png|jpe?g)$/i.test(photo)) ||
         [fabric,originName].some(v=>v.length===1||/[\u0000-\u001f\u007f]/.test(v)) || fabric.length>160||originName.length>120)return {value:400};
-     const n=Number(b.stock);const p:Product={...template,id,sku,name,imageUrl:photo?'/assets/products/'+photo:template.imageUrl,fabric:fabric||template.fabric,origin:originName||template.origin,priceUsd:price/100,stockBySize:{XS:n,S:n,M:n,L:n,XL:n},sortOrder:Math.max(...products.map(p=>p.sortOrder))+1};
+     const n=Number(b.stock);const p:Product={...template,id,sku,name,imageUrl:photo?'/assets/products/'+photo:template.imageUrl,fabric:fabric||template.fabric,origin:originName||template.origin,priceUsd:price/100,stockBySize:{XS:n,S:n,M:n,L:n,XL:n},sortOrder:Math.max(0,...products.map(p=>p.sortOrder))+1};
+     // Template stock is synthetic and must never become live color inventory.
+     delete p.stockByColorway;
      return {value:200,put:[p]};
    });
    if(outcome===204){res.clearCookie(cookie,opts);return res.redirect(303,signinPath)}

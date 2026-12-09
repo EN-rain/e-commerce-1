@@ -1,39 +1,30 @@
-// Local development / self-hosted production launcher.
-// On Vercel, use api/index.ts instead — this file is never bundled there.
+// Local development / self-hosted launcher. Vercel uses api/index.ts.
 import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { createApp } from './src/server-app.ts';
+import {createApp} from './src/server-app.ts';
+import {apiNotFound,platformErrors} from './src/server/platform.ts';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT) || 3000;
-const IS_PROD = process.env.NODE_ENV === 'production';
-
-async function main() {
-  const app = createApp();
-
-  if (IS_PROD) {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
+const port=Number(process.env.PORT)||3000;
+const production=process.env.NODE_ENV==='production';
+async function main(){
+  const app=createApp();
+  // API typos must never serve index.html (or echo URL arguments).
+  app.use('/api',apiNotFound);
+  if(production){
+    const dist=path.resolve('dist');
+    if(!fs.existsSync(path.join(dist,'index.html')))throw Error('Missing dist/index.html. Run npm run build before starting.');
+    app.use(express.static(dist,{dotfiles:'deny',index:'index.html'}));
+    app.get('*',(_req,res)=>res.sendFile(path.join(dist,'index.html')));
+  }else{
+    const {createServer}=await import('vite');
+    const vite=await createServer({server:{middlewareMode:true},appType:'spa'});
     app.use(vite.middlewares);
   }
-
-  const host = process.env.STUDIO_LOCAL === '1' && !IS_PROD ? '127.0.0.1' : '0.0.0.0';
-  app.listen(PORT, host, () => {
-    const hasDist = fs.existsSync(path.resolve(__dirname, 'dist'));
-    console.log(`Soraia server listening on http://${host}:${PORT} (${IS_PROD ? 'prod' : 'dev'}, dist=${hasDist})`);
-  });
+  app.use(platformErrors);
+  const host=production?(process.env.SORAIA_BIND_HOST||'127.0.0.1'):process.env.STUDIO_LOCAL==='1'?'127.0.0.1':'0.0.0.0';
+  const server=app.listen(port,host,()=>console.info(JSON.stringify({event:'server_ready',port,mode:production?'production':'development'})));
+  server.headersTimeout=15000;server.requestTimeout=60000;
 }
-
-main();
+main().catch(()=>{console.error(JSON.stringify({event:'server_start_failed',message:'Check runtime configuration and build output.'}));process.exitCode=1;});

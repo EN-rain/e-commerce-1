@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {getSoraiaFirestore} from '../studio/firebaseRuntime.ts';
+import {mutateStock} from '../studio/stockRoutes.ts';
+import {emptySizes} from '../src/data/variantStock.ts';
+test('real emulator: concurrent stock adjustments, replay and rechecked staff authorization',async()=>{
+ const host=process.env.FIRESTORE_EMULATOR_HOST;
+ if(!/^127\.0\.0\.1:\d+$/.test(host??'')||process.env.GCLOUD_PROJECT!=='demo-soraia')throw Error('Local Firebase emulator only.');
+ Object.assign(process.env,{NODE_ENV:'test',SORAIA_FIREBASE_PROJECT_ID:'demo-soraia',SORAIA_FIRESTORE_DATABASE_ID:'(default)',FIREBASE_AUTH_EMULATOR_HOST:'127.0.0.1:9099'});
+ const d=await getSoraiaFirestore(),id='instrument-'+randomUUID(),u={uid:randomUUID(),email:'staff@example.test'};
+ const r=d.collection('products').doc(id);
+ await Promise.all([d.collection('admins').doc(u.uid).set({provisioned:true}),r.set({id,name:'Local test garment',colorways:[{id:'green'},{id:'gray'}],stockBySize:{...emptySizes(),M:3}})]);
+ const allocation={green:{...emptySizes(),M:2},gray:{...emptySizes(),M:1}};
+ await mutateStock(id,randomUUID(),u,{action:'allocate',counts:allocation});
+ const op=randomUUID(),m={action:'adjust' as const,size:'M' as const,colorwayId:'green',delta:-1};
+ await Promise.all([mutateStock(id,op,u,m),mutateStock(id,op,u,m)]);
+ assert.equal((await r.get()).get('stockBySize.M'),2);assert.equal((await r.get()).get('stockByColorway.gray.M'),1);
+ await d.doc('checkoutHolds/'+id).set({holds:{fixture:{until:Date.now()+60000,lines:[{size:'M',colorwayId:'green',quantity:1}]}}});
+ await assert.rejects(mutateStock(id,randomUUID(),u,m),/reserved/);
+ await d.doc('admins/'+u.uid).delete();await assert.rejects(mutateStock(id,randomUUID(),u,m),/not active/);
+ assert.equal((await d.collection('inventoryLogs').where('productId','==',id).get()).size,2);
+ await d.terminate();
+});

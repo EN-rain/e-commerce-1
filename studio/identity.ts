@@ -1,4 +1,4 @@
-import config from '../firebase-applet-config.json' with {type:'json'};
+import {getSoraiaAdminApp} from './firebaseRuntime.ts';
 
 export function normalizeEmail(input:unknown):string|null {
   if(typeof input!=='string')return null;
@@ -19,8 +19,7 @@ type Verify = (token:string)=>Promise<VerifiedClaims|null>;
 export const verifyStaffToken:Verify=async token=>{
   if((process.env.NODE_ENV==='production'||process.env.VERCEL)&&process.env.FIREBASE_AUTH_EMULATOR_HOST)
     throw Error('Staff sign-in requires production token verification.');
-  const [{initializeApp,getApps,applicationDefault},{getAuth}]=await Promise.all([import('firebase-admin/app'),import('firebase-admin/auth')]);
-  const app=getApps().find(a=>a.name==='soraia-studio')??initializeApp({projectId:config.projectId,credential:applicationDefault()},'soraia-studio');
+  const [app,{getAuth}]=await Promise.all([getSoraiaAdminApp(),import('firebase-admin/auth')]);
   try {
     return await getAuth(app).verifyIdToken(token,true);
   } catch(error) {

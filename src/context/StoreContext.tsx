@@ -1,6 +1,8 @@
+import { BAG_KEY, MAX_QTY, MAX_LINES, savedLines, restoreBag, bagPayload } from '../storefront/cart-storage';
+import { readVariantStock } from '../data/variantStock';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {measure} from '../privacy/Controls';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { onIdTokenChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   collection,
   doc,
@@ -24,7 +26,8 @@ import {
   type GarmentSize,
   type Product,
 } from '../data/catalog';
-import { ADMIN_EMAIL, OperationType, auth, db, googleProvider, handleFirestoreError } from '../firebase';
+import {firebaseSettings} from '../firebaseClientConfig';
+import { getStorefrontProofHeaders, OperationType, auth, db, googleProvider, handleFirestoreError } from '../firebase';
 import type {
   CartItem,
   InventoryLogRecord,
@@ -33,22 +36,6 @@ import type {
   PaymentConfig,
   ShippingAddress,
 } from '../types';
-
-interface PlaceOrderPayload {
-  customerName: string;
-  customerEmail: string;
-  shippingAddress: ShippingAddress;
-  carrierName: string;
-  trackingCode: string;
-  currency: CurrencyCode;
-  subtotalLocal: number;
-  shippingLocal: number;
-  dutyLocal: number;
-  totalLocal: number;
-  paymentProvider: 'stripe' | 'paypal';
-  paymentMode: 'live' | 'sandbox';
-  paymentReference: string;
-}
 
 interface StoreContextValue {
   user: User | null;
@@ -60,8 +47,8 @@ interface StoreContextValue {
   products: Product[];
   isFirestoreSynced: boolean;
   catalogLoading: boolean;
-  adjustStock: (productId: string, size: GarmentSize, delta: number) => Promise<void>;
-  restockAllCatalog: () => Promise<void>;
+  adjustStock: (productId: string, colorwayId:string, size: GarmentSize, delta: number) => Promise<void>;
+  allocateStock: (productId:string, counts:Record<string,Record<GarmentSize,number>>) => Promise<void>;
 
   currency: CurrencyCode;
   setCurrency: (code: CurrencyCode) => void;
@@ -83,11 +70,12 @@ interface StoreContextValue {
   orders: OrderRecord[];
   ordersLoading: boolean;
   inventoryLogs: InventoryLogRecord[];
-  placeOrderAndDecrementStock: (payload: PlaceOrderPayload) => Promise<OrderRecord>;
-  updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
+  updateOrderStatus: (orderId: string, status: OrderStatus, trackingCode?: string) => Promise<void>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
+const NO_ORDERS: OrderRecord[] = [];
+const NO_INVENTORY_LOGS: InventoryLogRecord[] = [];
 
 function makeValidId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 10);
@@ -98,37 +86,46 @@ function makeValidId(prefix: string): string {
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isAdmin, setAdmin] = useState(false);
 
-  const [products, setProducts] = useState<Product[]>(INITIAL_CATALOG);
+  const [products, setProducts] = useState<Product[]>(firebaseSettings.emulator ? INITIAL_CATALOG : []);
   const [isFirestoreSynced, setIsFirestoreSynced] = useState(false);
   const [catalogLoading, setCatalogLoading] = useState(true);
 
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
   const [fxRates, setFxRates] = useState<Record<CurrencyCode, number>>(BASELINE_FX_RATES);
   const [fxSource, setFxSource] = useState<'live' | 'baseline'>('baseline');
-  const [paymentConfig, setPaymentConfig] = useState<PaymentConfig>({
-    stripeMode: 'sandbox',
-    paypalMode: 'sandbox',
-    freeShippingThresholdUsd: 280,
-  });
-
+  const [paymentConfig,setPaymentConfig]=useState<PaymentConfig>({enabled:false,providers:{stripe:false,paypal:false},mode:'test'});
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
-  const [ordersLoading, setOrdersLoading] = useState(false);
-  const [inventoryLogs, setInventoryLogs] = useState<InventoryLogRecord[]>([]);
-
-  const isAdmin = useMemo(
-    () => Boolean(user?.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()),
-    [user],
-  );
+  const [bagReady, setBagReady] = useState(false);
+  const [catalogRead, setCatalogRead] = useState(false);
+  const pendingBag = React.useRef<ReturnType<typeof savedLines> | null>(null);
+  const [orderResult, setOrderResult] = useState<{ scope: string; rows: OrderRecord[]; loading: boolean }>({
+    scope: '', rows: NO_ORDERS, loading: false,
+  });
+  const [logResult, setLogResult] = useState<{ uid: string; rows: InventoryLogRecord[] } | null>(null);
+  const uid = user?.uid ?? null;
+  const orderScope = uid ? JSON.stringify([uid, isAdmin]) : '';
+  // Do not display a prior account's or a prior staff role's cached results even
+  // briefly while the newly scoped listeners are loading.
+  const orders = orderScope && orderResult.scope === orderScope ? orderResult.rows : NO_ORDERS;
+  const ordersLoading = Boolean(orderScope && (orderResult.scope !== orderScope || orderResult.loading));
+  const inventoryLogs = isAdmin && uid && logResult?.uid === uid ? logResult.rows : NO_INVENTORY_LOGS;
 
   // 1. Auth state subscription
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
+    let roleStop:(()=>void)|undefined, epoch=0;
+    const unsub=onIdTokenChanged(auth,nextUser=>{
+      const generation=++epoch;roleStop?.();roleStop=undefined;
+      setAdmin(false);setOrderResult({scope:'',rows:NO_ORDERS,loading:false});setLogResult(null);
+      setUser(nextUser);setAuthReady(true);
+      if(nextUser?.uid&&nextUser.emailVerified){
+        roleStop=onSnapshot(doc(db,'admins',nextUser.uid),{includeMetadataChanges:true},snapshot=>{
+          if(generation===epoch)setAdmin(snapshot.exists()&&!snapshot.metadata.fromCache&&!snapshot.metadata.hasPendingWrites);
+        },()=>{if(generation===epoch)setAdmin(false)});
+      }
     });
-    return unsub;
+    return ()=>{++epoch;roleStop?.();unsub();};
   }, []);
 
   // 2. Fetch FX rates and payment gateway mode from Express backend
@@ -147,11 +144,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active || !data) return;
-        setPaymentConfig({
-          stripeMode: data.stripeMode === 'live' ? 'live' : 'sandbox',
-          paypalMode: data.paypalMode === 'live' ? 'live' : 'sandbox',
-          freeShippingThresholdUsd: Number(data.freeShippingThresholdUsd) || 280,
-        });
+        setPaymentConfig({sandboxPromo:data.sandboxPromo===true,countryCode:typeof data.countryCode==='string'?data.countryCode:undefined,enabled:data.enabled===true,providers:{stripe:data.providers?.stripe===true,paypal:data.providers?.paypal===true},mode:data.mode==='live'?'live':'test'});
       })
       .catch(() => {});
 
@@ -171,16 +164,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if(catalogSource!=='local')return;
     let alive=true;
     const refresh=()=>{void fetch('/api/catalog/products',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json()}).then(d=>{
-      if(alive&&Array.isArray(d.products)){setProducts(d.products);setIsFirestoreSynced(false);setCatalogLoading(false)}
+      if(alive&&Array.isArray(d.products)){setProducts(d.products);setCatalogRead(true);setIsFirestoreSynced(false);setCatalogLoading(false)}
     }).catch(()=>{if(alive)setCatalogLoading(false)})};
     refresh();window.addEventListener('focus',refresh);
     return ()=>{alive=false;window.removeEventListener('focus',refresh)};
   },[catalogSource]);
-  useEffect(()=>{
-    const prices=new Map(products.map(p=>[p.id,p.priceUsd]));
-    setCart(prev=>prev.some(i=>prices.has(i.productId)&&prices.get(i.productId)!==i.unitPriceUsd)
-      ?prev.map(i=>({...i,unitPriceUsd:prices.get(i.productId)??i.unitPriceUsd})):prev);
-  },[products]);
+  // Read only after a confirmed catalog response; transient failures must not erase a saved bag.
+  useEffect(() => {
+    if (!catalogRead) return;
+    if (pendingBag.current === null) {
+      try { pendingBag.current = savedLines(window.localStorage.getItem(BAG_KEY)); }
+      catch { pendingBag.current = []; }
+      setCart(restoreBag(pendingBag.current, products));
+      setBagReady(true);
+    } else {
+      setCart(prev => restoreBag(prev, products));
+    }
+  }, [catalogRead, products]);
+  useEffect(() => {
+    if (!bagReady) return;
+    try {
+      if (cart.length) window.localStorage.setItem(BAG_KEY, bagPayload(cart));
+      else window.localStorage.removeItem(BAG_KEY);
+    } catch { /* Storage disabled/full: the in-memory bag remains usable. */ }
+  }, [bagReady, cart]);
 
   // 3. Live real-time inventory sync from Firestore /products (bounded query, zero PII)
   useEffect(() => {
@@ -191,6 +198,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
+        setCatalogRead(true);
         if (!snapshot.empty) {
           const catalogById = new Map(INITIAL_CATALOG.map((p) => [p.id, p]));
           const liveProducts: Product[] = snapshot.docs.map((d) => {
@@ -201,7 +209,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               id: d.id,
               // Always keep latest transparent PNG cutouts & studio dye palettes synced
               imageUrl: localSpec?.imageUrl ?? data.imageUrl,
-              colorways: localSpec?.colorways ?? data.colorways,
+              colorways: data.colorways,
               hangerEndY: localSpec?.hangerEndY ?? 0.16,
               baseClothLum: localSpec?.baseClothLum ?? 145,
             };
@@ -209,7 +217,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           setProducts(liveProducts);
           setIsFirestoreSynced(true);
         } else {
-          setProducts(INITIAL_CATALOG);
+          setProducts(firebaseSettings.emulator ? INITIAL_CATALOG : []);
           setIsFirestoreSynced(false);
         }
         setCatalogLoading(false);
@@ -224,15 +232,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [authReady,catalogSource]);
 
   // 4. Owner-scoped (or Admin-scoped) real-time /orders listener
-  const uid = user?.uid ?? null;
   useEffect(() => {
-    if (!authReady || !uid) {
-      setOrders([]);
-      setOrdersLoading(false);
-      return;
-    }
-
-    setOrdersLoading(true);
+    if (!authReady || !uid) return;
+    let active = true;
+    setOrderResult({ scope: orderScope, rows: NO_ORDERS, loading: true });
     const ordersPath = 'orders';
     const q = isAdmin
       ? query(collection(db, ordersPath), orderBy('createdAt', 'desc'), limit(40))
@@ -241,51 +244,56 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
+        if (!active) return;
         const nextOrders = snapshot.docs.map((d) => ({
           ...(d.data() as OrderRecord),
           id: d.id,
-        }));
+        })).filter((order) => isAdmin || order.userId === uid);
         nextOrders.sort((a, b) => {
           const aMs = (a.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
           const bMs = (b.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
           return bMs - aMs;
         });
-        setOrders(nextOrders);
-        setOrdersLoading(false);
+        setOrderResult({ scope: orderScope, rows: nextOrders, loading: false });
       },
       (error) => {
-        setOrdersLoading(false);
+        if (!active) return;
+        setOrderResult({ scope: orderScope, rows: NO_ORDERS, loading: false });
         handleFirestoreError(error, OperationType.LIST, ordersPath);
       },
     );
 
-    return unsubscribe;
-  }, [authReady, uid, isAdmin]);
+    return () => { active = false; unsubscribe(); };
+  }, [authReady, uid, isAdmin, orderScope]);
 
   // 5. Admin-scoped real-time /inventoryLogs listener
   useEffect(() => {
     if (!authReady || !uid || !isAdmin) {
-      setInventoryLogs([]);
+      setLogResult(null);
       return;
     }
 
+    let active = true;
     const logsPath = 'inventoryLogs';
     const q = query(collection(db, logsPath), orderBy('createdAt', 'desc'), limit(30));
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
+        if (!active) return;
         const nextLogs = snapshot.docs.map((d) => ({
           ...(d.data() as Omit<InventoryLogRecord, 'id'>),
           id: d.id,
         }));
-        setInventoryLogs(nextLogs);
+        setLogResult({ uid, rows: nextLogs });
       },
       (error) => {
+        if (!active) return;
+        setLogResult(null);
         handleFirestoreError(error, OperationType.LIST, logsPath);
       },
     );
 
-    return unsubscribe;
+    return () => { active = false; unsubscribe(); };
   }, [authReady, uid, isAdmin]);
 
   const signInWithGoogle = useCallback(async () => (await signInWithPopup(auth, googleProvider)).user, []);
@@ -294,82 +302,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     await signOut(auth);
   }, []);
 
-  const adjustStock = useCallback(
-    async (productId: string, size: GarmentSize, delta: number) => {
-      if (!auth.currentUser || !isAdmin) {
-        throw new Error('Admin authentication required to adjust studio stock.');
-      }
-      if (!Number.isInteger(delta) || delta === 0) return;
-
-      const productRef = doc(db, 'products', productId);
-      const target = products.find((p) => p.id === productId);
-      if (!target) return;
-
-      try {
-        // Ensure Firestore catalog exists before updating
-        if (!isFirestoreSynced) {
-          throw new Error('Initialize the collection in the catalog desk before adjusting inventory.');
-        }
-
-        const nextStockVal = Math.max(0, Math.min(9999, (target.stockBySize[size] ?? 0) + delta));
-        const actualDelta = nextStockVal - (target.stockBySize[size] ?? 0);
-        if (actualDelta === 0) return;
-
-        const nextStockMap = {
-          ...target.stockBySize,
-          [size]: nextStockVal,
-        };
-
-        await updateDoc(productRef, {
-          stockBySize: nextStockMap,
-          updatedAt: serverTimestamp(),
-        });
-
-        const logId = makeValidId('inv');
-        await setDoc(doc(db, 'inventoryLogs', logId), {
-          productId: target.id,
-          productName: target.name,
-          size,
-          delta: actualDelta,
-          newStock: nextStockVal,
-          reason: actualDelta > 0 ? 'admin_restock' : 'admin_adjust',
-          actorUid: auth.currentUser.uid,
-          actorEmail: auth.currentUser.email ?? ADMIN_EMAIL,
-          createdAt: serverTimestamp(),
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
-      }
-    },
-    [isAdmin, isFirestoreSynced, products],
-  );
-
-  const restockAllCatalog = useCallback(async () => {
-    if (!auth.currentUser || !isAdmin) {
-      throw new Error('Admin authentication required to restock catalog.');
+  const staffStockMutation=useCallback(async (productId:string,action:'allocate'|'adjust',values:object)=>{
+    if(!auth.currentUser||!isAdmin||!isFirestoreSynced)throw Error('A current staff session and live catalog are required.');
+    const response=await fetch('/api/inventory/products/'+encodeURIComponent(productId)+'/'+action,{
+      method:'POST',headers:{'Content-Type':'application/json',...await getStorefrontProofHeaders()},
+      body:JSON.stringify({...values,operationId:crypto.randomUUID()}),
+    });
+    if(!response.ok){
+      const body=await response.json().catch(()=>({}));
+      throw Error(typeof body.error==='string'?body.error:'Stock change was not saved.');
     }
-    try {
-      const batch = writeBatch(db);
-      for (const item of INITIAL_CATALOG) {
-        const current = products.find((p) => p.id === item.id) ?? item;
-        const replenished: Record<GarmentSize, number> = {
-          XS: Math.max(current.stockBySize.XS, 8),
-          S: Math.max(current.stockBySize.S, 12),
-          M: Math.max(current.stockBySize.M, 12),
-          L: Math.max(current.stockBySize.L, 10),
-          XL: Math.max(current.stockBySize.XL, 6),
-        };
-        batch.update(doc(db, 'products', item.id), {
-          stockBySize: replenished,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-      setIsFirestoreSynced(true);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'products');
-    }
-  }, [isAdmin, products]);
+  },[isAdmin,isFirestoreSynced]);
+  const adjustStock=useCallback((productId:string,colorwayId:string,size:GarmentSize,delta:number)=>
+    staffStockMutation(productId,'adjust',{colorwayId,size,delta}),[staffStockMutation]);
+  const allocateStock=useCallback((productId:string,counts:Record<string,Record<GarmentSize,number>>)=>
+    staffStockMutation(productId,'allocate',{counts}),[staffStockMutation]);
 
   // Currency formatting helpers
   const convertUsd = useCallback(
@@ -402,14 +349,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // Cart actions validated against live product stock
   const addToCart = useCallback(
     (product: Product, size: GarmentSize, colorwayId: string): { ok: boolean; error?: string } => {
-      const available = product.stockBySize[size] ?? 0;
+      if (!bagReady) return {ok:false,error:'The live catalog is not ready yet. Please try again.'};
+      const available = Math.min(MAX_QTY,readVariantStock(product,colorwayId,size));
       if (available <= 0) {
         return { ok: false, error: `Size ${size} is currently sold out.` };
       }
       const existingQty = cart
-        .filter((item) => item.productId === product.id && item.size === size)
+        .filter((item) => item.productId === product.id && item.size === size && item.colorwayId === colorwayId)
         .reduce((sum, item) => sum + item.quantity, 0);
 
+      if (!existingQty && cart.length >= MAX_LINES) return {ok:false,error:'The bag can hold up to 25 different variants.'};
       if (existingQty >= available) {
         return { ok: false, error: `Only ${available} left in stock for size ${size}.` };
       }
@@ -421,9 +370,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const idx = prev.findIndex(
           (i) => i.productId === product.id && i.size === size && i.colorwayId === colorway.id,
         );
+        if (idx < 0 && prev.length >= MAX_LINES) return prev;
         if (idx >= 0) {
           const next = [...prev];
-          next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
+          next[idx] = { ...next[idx], quantity: Math.min(available, next[idx].quantity + 1) };
           return next;
         }
         return [
@@ -447,13 +397,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       measure('item_added');
       return { ok: true };
     },
-    [cart],
+    [cart,bagReady],
   );
 
   const updateCartQuantity = useCallback(
     (productId: string, size: GarmentSize, colorwayId: string, delta: number) => {
       const liveProduct = products.find((p) => p.id === productId);
-      const maxStock = liveProduct?.stockBySize[size] ?? 20;
+      const maxStock = liveProduct ? Math.min(MAX_QTY, readVariantStock(liveProduct,colorwayId,size)) : 0;
 
       setCart((prev) =>
         prev
@@ -498,198 +448,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [cart],
   );
 
-  // Atomic checkout commit: decrement live Firestore stock + record owner-scoped order + write audit logs
-  const placeOrderAndDecrementStock = useCallback(
-    async (payload: PlaceOrderPayload): Promise<OrderRecord> => {
-      const currentUser = auth.currentUser;
-      if (!currentUser || !currentUser.emailVerified) {
-        throw new Error('Please sign in with a verified Google account to complete checkout.');
-      }
-      if (cart.length === 0) {
-        throw new Error('Your shopping bag is empty.');
-      }
-
-      const orderId = makeValidId('ord');
-      const orderNumber = `SOR-${Math.floor(100000 + Math.random() * 900000)}`;
-
-      // Group cart quantities by productId -> size
-      const deductionsByProduct = new Map<string, Partial<Record<GarmentSize, number>>>();
-      for (const line of cart) {
-        const currentMap = deductionsByProduct.get(line.productId) ?? {};
-        currentMap[line.size] = (currentMap[line.size] ?? 0) + line.quantity;
-        deductionsByProduct.set(line.productId, currentMap);
-      }
-
-      // 1. Atomic stock deduction transaction for synced Firestore products
-      const logEntries: {
-        productId: string;
-        productName: string;
-        size: GarmentSize;
-        delta: number;
-        newStock: number;
-      }[] = [];
-
-      if (isFirestoreSynced) {
-        try {
-          await runTransaction(db, async (tx) => {
-            const reads: {
-              ref: ReturnType<typeof doc>;
-              productId: string;
-              data: Product;
-              deductions: Partial<Record<GarmentSize, number>>;
-            }[] = [];
-
-            for (const [productId, deductions] of deductionsByProduct.entries()) {
-              const ref = doc(db, 'products', productId);
-              const snap = await tx.get(ref);
-              if (!snap.exists()) continue;
-              const data = snap.data() as Product;
-              for (const size of GARMENT_SIZES) {
-                const qty = deductions[size] ?? 0;
-                if (qty > 0 && (data.stockBySize[size] ?? 0) < qty) {
-                  throw new Error(
-                    `Insufficient stock for ${data.name} (${size}). Only ${data.stockBySize[size] ?? 0} remaining.`,
-                  );
-                }
-              }
-              reads.push({ ref, productId, data, deductions });
-            }
-
-            for (const item of reads) {
-              const nextStock: Record<GarmentSize, number> = { ...item.data.stockBySize };
-              for (const size of GARMENT_SIZES) {
-                const qty = item.deductions[size] ?? 0;
-                if (qty > 0) {
-                  nextStock[size] = Math.max(0, nextStock[size] - qty);
-                  logEntries.push({
-                    productId: item.productId,
-                    productName: item.data.name,
-                    size,
-                    delta: -qty,
-                    newStock: nextStock[size],
-                  });
-                }
-              }
-              tx.update(item.ref, {
-                stockBySize: nextStock,
-                updatedAt: serverTimestamp(),
-              });
-            }
-          });
-        } catch (error) {
-          if (error instanceof Error && error.message.startsWith('Insufficient stock')) {
-            throw error;
-          }
-          handleFirestoreError(error, OperationType.UPDATE, 'products');
-        }
-      } else {
-        // Fallback local stock decrement if admin hasn't synced initial catalog yet
-        setProducts((prev) =>
-          prev.map((p) => {
-            const deductions = deductionsByProduct.get(p.id);
-            if (!deductions) return p;
-            const nextStock = { ...p.stockBySize };
-            for (const size of GARMENT_SIZES) {
-              const qty = deductions[size] ?? 0;
-              if (qty > 0) {
-                nextStock[size] = Math.max(0, nextStock[size] - qty);
-              }
-            }
-            return { ...p, stockBySize: nextStock };
-          }),
-        );
-      }
-
-      // 2. Write owner-scoped order document
-      const orderRecord: OrderRecord = {
-        id: orderId,
-        orderNumber,
-        userId: currentUser.uid,
-        customerEmail: payload.customerEmail.trim().slice(0, 160),
-        customerName: payload.customerName.trim().slice(0, 120),
-        shippingAddress: {
-          line1: payload.shippingAddress.line1.trim().slice(0, 160),
-          city: payload.shippingAddress.city.trim().slice(0, 80),
-          postalCode: payload.shippingAddress.postalCode.trim().slice(0, 24),
-          countryCode: payload.shippingAddress.countryCode.slice(0, 2),
-          countryName: payload.shippingAddress.countryName.slice(0, 80),
-        },
-        carrierName: payload.carrierName.slice(0, 80),
-        trackingCode: payload.trackingCode.slice(0, 64),
-        currency: payload.currency,
-        subtotalLocal: payload.subtotalLocal,
-        shippingLocal: payload.shippingLocal,
-        dutyLocal: payload.dutyLocal,
-        totalLocal: payload.totalLocal,
-        paymentProvider: payload.paymentProvider,
-        paymentMode: payload.paymentMode,
-        paymentReference: payload.paymentReference.slice(0, 128),
-        status: 'confirmed',
-        items: cart.map((item) => ({
-          productId: item.productId,
-          sku: item.sku,
-          name: item.name,
-          size: item.size,
-          colorwayName: item.colorwayName,
-          quantity: item.quantity,
-          unitPriceLocal: convertUsd(item.unitPriceUsd),
-          imageUrl: item.imageUrl,
-        })),
-      };
-
-      try {
-        await setDoc(doc(db, 'orders', orderId), {
-          ...orderRecord,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
-      }
-
-      // 3. Append purchase inventory logs (best-effort batch)
-      if (logEntries.length > 0) {
-        try {
-          const logBatch = writeBatch(db);
-          for (const entry of logEntries) {
-            const logId = makeValidId('ordlog');
-            logBatch.set(doc(db, 'inventoryLogs', logId), {
-              ...entry,
-              reason: 'order_purchase',
-              actorUid: currentUser.uid,
-              actorEmail: currentUser.email ?? payload.customerEmail,
-              createdAt: serverTimestamp(),
-            });
-          }
-          await logBatch.commit();
-        } catch {
-          // Non-blocking audit log
-        }
-      }
-
-      clearCart();
-      return orderRecord;
-    },
-    [cart, clearCart, convertUsd, isFirestoreSynced],
-  );
-
   const updateOrderStatus = useCallback(
-    async (orderId: string, status: OrderStatus) => {
-      if (!auth.currentUser || !isAdmin) {
-        throw new Error('Admin privileges required to update fulfillment status.');
-      }
-      try {
-        await updateDoc(doc(db, 'orders', orderId), {
-          status,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
-      }
-    },
-    [isAdmin],
+    async (orderId: string, status: OrderStatus, trackingCode?: string) => {
+      if (!auth.currentUser || !isAdmin) throw new Error('Staff access required.');
+      const {getStorefrontProofHeaders} = await import('../firebase');
+      const res = await fetch('/api/fulfillment/orders/'+encodeURIComponent(orderId)+'/status',{
+        method:'POST', headers:{'Content-Type':'application/json', ...await getStorefrontProofHeaders()},
+        body:JSON.stringify({status,trackingCode}),
+      });
+      if(!res.ok){const body=await res.json().catch(()=>({}));throw new Error(body.error||'Could not update shipment.');}
+    },[isAdmin],
   );
-
   const value = useMemo<StoreContextValue>(
     () => ({
       user,
@@ -701,7 +470,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       isFirestoreSynced,
       catalogLoading,
       adjustStock,
-      restockAllCatalog,
+      allocateStock,
       currency,
       setCurrency,
       fxRates,
@@ -720,7 +489,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       orders,
       ordersLoading,
       inventoryLogs,
-      placeOrderAndDecrementStock,
       updateOrderStatus,
     }),
     [
@@ -733,7 +501,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       isFirestoreSynced,
       catalogLoading,
       adjustStock,
-      restockAllCatalog,
+      allocateStock,
       currency,
       fxRates,
       fxSource,
@@ -751,7 +519,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       orders,
       ordersLoading,
       inventoryLogs,
-      placeOrderAndDecrementStock,
       updateOrderStatus,
     ],
   );

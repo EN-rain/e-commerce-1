@@ -54,7 +54,7 @@ export function OrdersView({ onBackToShop }: { onBackToShop: () => void }) {
           <Truck className="w-7 h-7 text-[#63605B] mx-auto" strokeWidth={1.5} />
           <h2 className="font-serif text-3xl text-[#18181A]">No orders placed yet</h2>
           <p className="text-sm text-[#63605B]">
-            Complete a Stripe or PayPal sandbox checkout from the wardrobe rail to generate a live tracked order.
+            Your confirmed orders will appear here. Tracking is added after dispatch.
           </p>
           <button
             type="button"
@@ -82,7 +82,7 @@ export function OrdersView({ onBackToShop }: { onBackToShop: () => void }) {
                       <span aria-hidden="true">·</span>
                       <span>{order.carrierName}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono">{order.trackingCode}</span>
+                      <span className="font-mono">{order.trackingCode || (order.status==='refunded'?'No tracking':order.paymentReview?'Dispatch on hold':'Tracking pending dispatch')}</span>
                     </div>
                     <p className="text-xs text-[#63605B] mt-1">
                       Ship to {order.customerName} · {order.shippingAddress.line1},{' '}
@@ -102,8 +102,9 @@ export function OrdersView({ onBackToShop }: { onBackToShop: () => void }) {
                   </div>
                 </div>
 
+                {order.status==='refunded' ? <p role="status" className="text-sm">Your payment was refunded. See your payment provider for the credit.</p> : order.paymentReview && <p role="status" className="text-sm">Your payment is under review. Further dispatch updates are on hold.</p>}
                 {/* Shipment Progress Stepper */}
-                <div className="grid grid-cols-4 gap-2">
+                <div className={order.status==='refunded'?'hidden':'grid grid-cols-4 gap-2'}>
                   {STATUS_STEPS.map((st, idx) => {
                     const reached = idx <= currentIdx;
                     return (

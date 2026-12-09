@@ -1,3 +1,4 @@
+import { readVariantStock } from '../data/variantStock';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -42,8 +43,8 @@ interface GarmentPhysicsNode {
   initialized: boolean;
 }
 
-function getTotalStock(product: Product): number {
-  return GARMENT_SIZES.reduce((sum, s) => sum + (product.stockBySize[s] ?? 0), 0);
+function getTotalStock(product: Product, color: string): number {
+  return GARMENT_SIZES.reduce((sum, s) => sum + readVariantStock(product,color,s), 0);
 }
 
 function clamp(val: number, min: number, max: number): number {
@@ -216,7 +217,7 @@ export function WardrobeRail({
     user,
     signInWithGoogle,
     signOutUser,
-    paymentConfig,
+
   } = useStore();
 
   const filteredProducts = useMemo(() => {
@@ -724,14 +725,14 @@ export function WardrobeRail({
     setAddPhase('idle');
     setStockNotice(null);
 
-    if ((selectedProduct.stockBySize.M ?? 0) > 0) {
+    if (readVariantStock(selectedProduct,getProductColorway(selectedProduct).id,'M') > 0) {
       setSelectedSize('M');
     } else {
-      const firstAvail = GARMENT_SIZES.find((s) => (selectedProduct.stockBySize[s] ?? 0) > 0);
+      const firstAvail = GARMENT_SIZES.find((s) => readVariantStock(selectedProduct,getProductColorway(selectedProduct).id,s) > 0);
       setSelectedSize(firstAvail ?? 'M');
     }
     wakePhysics();
-  }, [selectedProduct?.id, filteredProducts, wakePhysics]);
+  }, [selectedProduct?.id, filteredProducts, chosenColorways, wakePhysics]);
 
   // Horizontal trackpad/wheel glide across tightly clustered garments
   useEffect(() => {
@@ -1228,7 +1229,7 @@ export function WardrobeRail({
             </span>
 
             <span className="hidden md:inline whitespace-nowrap">
-              Complimentary shipping over {formatUsd(paymentConfig.freeShippingThresholdUsd)}
+              See delivery availability at checkout.
             </span>
 
             <span aria-hidden="true" className="text-[#D6D6D2]">
@@ -1778,7 +1779,7 @@ export function WardrobeRail({
 
                     <div className="grid grid-cols-5 gap-1.5">
                       {GARMENT_SIZES.map((size) => {
-                        const qty = renderedDetailProduct.stockBySize[size] ?? 0;
+                        const qty = readVariantStock(renderedDetailProduct,getProductColorway(renderedDetailProduct).id,size);
                         const isSelectedSize = selectedSize === size;
                         const soldOut = qty <= 0;
                         return (
@@ -1801,7 +1802,7 @@ export function WardrobeRail({
                     </div>
 
                     {(() => {
-                      const qty = renderedDetailProduct.stockBySize[selectedSize] ?? 0;
+                      const qty = readVariantStock(renderedDetailProduct,getProductColorway(renderedDetailProduct).id,selectedSize);
                       return (
                         <div className="flex items-center justify-between text-xs pt-0.5">
                           {qty <= 0 ? (
@@ -1862,7 +1863,7 @@ export function WardrobeRail({
                     <button
                       type="button"
                       disabled={
-                        (renderedDetailProduct.stockBySize[selectedSize] ?? 0) <= 0 ||
+                        (readVariantStock(renderedDetailProduct,getProductColorway(renderedDetailProduct).id,selectedSize)) <= 0 ||
                         addPhase === 'adding'
                       }
                       onClick={handleAddToBag}
@@ -1875,7 +1876,7 @@ export function WardrobeRail({
                           <Check className="w-4 h-4" />
                           <span>Added to bag</span>
                         </>
-                      ) : (renderedDetailProduct.stockBySize[selectedSize] ?? 0) <= 0 ? (
+                      ) : (readVariantStock(renderedDetailProduct,getProductColorway(renderedDetailProduct).id,selectedSize)) <= 0 ? (
                         <span>Sold out</span>
                       ) : (
                         <span>Add to bag · {formatUsd(renderedDetailProduct.priceUsd)}</span>
@@ -1969,8 +1970,8 @@ export function WardrobeRail({
               )}
 
               <span className="hidden sm:inline font-mono text-xs text-[#6E6E6A] tabular-nums">
-                {getTotalStock(activeRailProduct) > 0
-                  ? `${getTotalStock(activeRailProduct)} available`
+                {getTotalStock(activeRailProduct, getProductColorway(activeRailProduct).id) > 0
+                  ? `${getTotalStock(activeRailProduct, getProductColorway(activeRailProduct).id)} available`
                   : 'Sold out'}
               </span>
 

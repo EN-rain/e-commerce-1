@@ -1,7 +1,5 @@
 # Soraia catalog desk
 
-This review branch does not trigger a Vercel deployment. Before any production release, resolve the draft privacy notice details and verify the existing payment flow in isolated test mode, including the selected host's handling of payment sessions. No real provider, account, or database is needed for the local tests below.
-
 ## Run it locally
 
 Install the npm dependencies, then run `npm run dev:studio`. Open **http://127.0.0.1:3000/_/staff/sign-in** (use the value of PORT if you changed it). Use the literal IPv4 address rather than localhost. The development launcher binds only to loopback, refuses production and Vercel, and does not accept reverse-proxied requests.
@@ -17,6 +15,8 @@ Sign in as the password owner, finish the initial credential change, then go to 
 The grant is pending until the server verifies a fresh Google sign-in for the same normalized email. On the first successful sign-in it is bound to the Firebase user ID. Email admins can create products and edit prices; only the original owner can change owner credentials or manage grants. Each admin gets their own one-hour session. Removing a grant also invalidates that admin’s open sessions. This role is deliberately separate from Google inventory/fulfillment permissions, and does not confer access to orders. Grants live in the private SQLite/Firestore studio state, not in public product records. Duplicate email submissions are harmless.
 
 Google sign-in requires the Google provider enabled in the configured Firebase Authentication project, the site hostname authorized in Firebase Authentication (including the exact local host for local testing), and server credentials that can look up Auth users for revoked/disabled-token checks. These are in addition to the production requirements below; do not use live project credentials for automated tests. If the identity service is unavailable, no member session is created. Local grants are separate from production.
+
+The storefront's **Inventory** workspace stays hidden until the configured, verified storefront admin signs in with Google. Buyers can still browse stock availability, use the bag, and see their own orders. The catalog desk's email grants do not unlock Inventory or customer fulfillment.
 
 ## Production setup (no default administrator)
 
@@ -39,3 +39,4 @@ Catalog writes, duplicate grants, single-use Google exchanges, credential rotati
 - `npm run test:studio`: isolated SQLite-backed HTTP tests with no live Firebase or payment access, including authorization/CSRF, concurrent credential/grant/catalog operations, one-time token exchanges, shared throttling, stale forms, persistence, checkout pricing, and production-default rejection.
 - `npm run lint` and `npm run build`.
 - `python tests/studio-visual.py`: optional real Chromium sign-in, rotation, admin grant/removal and product creation, then desktop and mobile captures in a temporary folder; run the build first to also check the Google sign-in screen. Requires Python Playwright and Chrome or its Chromium browser. The fixture uses an in-memory catalog and blocks external requests; no real Google account is used.
+- `python tests/inventory-access-browser.py`: Chromium checks for guest, shopper, unverified and verified staff sessions, including switching accounts without displaying old staff data. Uses fake Firebase identities and blocks all external browser requests.

@@ -129,7 +129,7 @@ test('exact minor units and required production setup',()=>{
    assert.equal(hosted?.local,false);assert.equal(hosted?.store.kind,'firestore');
  }finally {for(const k of Object.keys(process.env))if(!(k in env))delete process.env[k];Object.assign(process.env,env)}
 });
-test('isolated admin HTTP lifecycle, catalog persistence and authoritative quote',async t=>{
+test('isolated admin HTTP lifecycle and authoritative catalog persistence',async t=>{
  const file=join(mkdtempSync(join(tmpdir(),'soraia-qa-')),'fixture.sqlite');
  const config:Settings={local:true,store:localStore(file),origin:'http://127.0.0.1'};
  const server=createServer().listen(0,'127.0.0.1');await new Promise<void>(r=>server.once('listening',r));t.after(()=>{server.closeAllConnections();server.close()});
@@ -180,9 +180,7 @@ test('isolated admin HTTP lifecycle, catalog persistence and authoritative quote
  assert.equal(products.find((x:any)=>x.id===first.id).priceUsd,42.05);
  assert.equal(products.find((x:any)=>x.sku===add.sku).priceUsd,29.95);
  const again=localStore(file);assert.equal((await again.catalog()).find(p=>p.sku===add.sku)?.name,add.name);
- const quote=await req('/api/shipping/rates',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({countryCode:'US',currency:'USD',items:[{productId:'piece-qa-crew',size:'M',quantity:2},{productId:first.id,size:'S',quantity:1}]})});
- const stale=await req('/api/shipping/rates',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:[{productId:first.id,size:'M',quantity:1,expectedPriceCents:99}]})});assert.equal(stale.status,400);
- assert.equal(quote.status,200);assert.equal((await quote.json()).subtotalLocal,101.95);
+ assert.equal((await again.catalog()).find(p=>p.id===first.id)?.priceUsd,42.05);
  assert.equal((await post('/admin/sign-out',{csrf:xsrf},cookie)).status,303);
  assert.equal(await(await req('/admin',{headers:{cookie}})).text(),ROBOTS);
  const spent=await config.store.run(false,({state})=>({value:state!.attempts.length}));

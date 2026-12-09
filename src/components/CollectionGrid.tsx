@@ -1,3 +1,5 @@
+import { readVariantStock } from '../data/variantStock';
+import { productPath } from '../storefront/routes';
 import { useState } from 'react';
 import {
   GARMENT_SIZES,
@@ -12,8 +14,8 @@ interface CollectionGridProps {
   onInspectProduct: (productId: string) => void;
 }
 
-function totalStock(product: Product): number {
-  return GARMENT_SIZES.reduce((sum, s) => sum + (product.stockBySize[s] ?? 0), 0);
+function totalStock(product: Product, color: string): number {
+  return GARMENT_SIZES.reduce((sum, s) => sum + readVariantStock(product,color,s), 0);
 }
 
 export function CollectionGrid({ categoryFilter, onInspectProduct }: CollectionGridProps) {
@@ -48,15 +50,16 @@ export function CollectionGrid({ categoryFilter, onInspectProduct }: CollectionG
       {/* Architectural 3-Column Monochrome Gallery Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-14">
         {visible.map((product, index) => {
-          const units = totalStock(product);
+
           const chosenId = cardColorways[product.id];
           const activeColor =
             product.colorways.find((c) => c.id === chosenId) ?? product.colorways[0];
+          const units = totalStock(product,activeColor.id);
 
           return (
             <article
               key={product.id}
-              onClick={() => onInspectProduct(product.id)}
+              onClick={(e) => { if (!(e.target as Element).closest('a,button')) onInspectProduct(product.id); }}
               className="group cursor-pointer flex flex-col"
             >
               {/* Uniform 3:4 Alabaster Studio Plate with Slow Weighted Hover Scale */}
@@ -74,7 +77,9 @@ export function CollectionGrid({ categoryFilter, onInspectProduct }: CollectionG
                 <div>
                   <div className="flex items-baseline justify-between gap-4">
                     <h3 className="font-serif text-[24px] font-normal text-[#0D0D0D] leading-snug group-hover:underline underline-offset-4 decoration-[#0D0D0D]/30">
-                      {product.name}
+                      <a href={productPath(product.id)} onClick={e=>{
+                        if(e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){e.preventDefault();onInspectProduct(product.id)}
+                      }}>{product.name}</a>
                     </h3>
                     <span className="font-mono text-sm text-[#0D0D0D] tabular-nums shrink-0">
                       {formatUsd(product.priceUsd)}

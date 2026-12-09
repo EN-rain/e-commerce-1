@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import type { Product } from '../src/data/catalog.ts';
 import { INITIAL_CATALOG } from '../src/data/catalog.ts';
-import config from '../firebase-applet-config.json' with {type:'json'};
+import {getSoraiaFirestore} from './firebaseRuntime.ts';
 
 // Legacy password-owner sessions have no member email.
 export interface Session { key:string; csrf:string; until:number; memberEmail?:string }
@@ -23,7 +23,7 @@ export interface StudioStore {
 }
 function combined(rows:Product[]) {
   const catalog = new Map(INITIAL_CATALOG.map(p=>[p.id,p]));
-  for(const row of rows) catalog.set(row.id,{...catalog.get(row.id),...row,hangerEndY:row.hangerEndY??catalog.get(row.id)?.hangerEndY??0.16,baseClothLum:row.baseClothLum??catalog.get(row.id)?.baseClothLum??145});
+  for(const row of rows) catalog.set(row.id,{...catalog.get(row.id),...row,stockByColorway:row.stockByColorway,hangerEndY:row.hangerEndY??catalog.get(row.id)?.hangerEndY??0.16,baseClothLum:row.baseClothLum??catalog.get(row.id)?.baseClothLum??145});
   return [...catalog.values()].sort((a,b)=>a.sortOrder-b.sortOrder);
 }
 export function localStore(file=resolve(homedir(),'.soraia-studio','catalog.sqlite')):StudioStore {
@@ -47,15 +47,14 @@ export function localStore(file=resolve(homedir(),'.soraia-studio','catalog.sqli
 }
 export function cloudStore():StudioStore {
   const connect=async()=>{
-    const [{initializeApp,getApps,applicationDefault},{getFirestore,FieldValue}]=await Promise.all([import('firebase-admin/app'),import('firebase-admin/firestore')]);
-    const app=getApps().find(a=>a.name==='soraia-studio')??initializeApp({credential:applicationDefault(),projectId:config.projectId},'soraia-studio');
-    return {db:getFirestore(app,config.firestoreDatabaseId),FieldValue};
+    const [{FieldValue},db]=await Promise.all([import('firebase-admin/firestore'),getSoraiaFirestore()]);
+    return {db,FieldValue};
   };
   let ready:ReturnType<typeof connect>|undefined;
   return {kind:'firestore',async catalog(ids){
     const {db}=await (ready??=connect());const col=db.collection('products');
     const docs=ids?(ids.length?await db.getAll(...ids.map(id=>col.doc(id))):[]):(await col.orderBy('sortOrder').limit(500).get()).docs;
-    const rows=combined(docs.filter(d=>d.exists).map(d=>({...d.data(),id:d.id} as Product)));
+    const rows=docs.filter(d=>d.exists).map(d=>({...d.data(),id:d.id} as Product));
     return ids?rows.filter(p=>ids.includes(p.id)):rows;
   },async run(withProducts,fn){
     const {db,FieldValue}=await (ready??=connect());
@@ -64,14 +63,11 @@ export function cloudStore():StudioStore {
       const a=await tx.get(stateDoc);
       const docs=withProducts?(await tx.get(col.orderBy('sortOrder').limit(501))).docs:[];
       if(docs.length>500) throw new Error('Catalog capacity exceeded');
-      const products=withProducts?combined(docs.map(d=>({...d.data(),id:d.id} as Product))):[];
+      const products=withProducts?docs.map(d=>({...d.data(),id:d.id} as Product)):[];
       const result=fn({state:a.exists?a.data() as State:null,products});
       if(result.state) tx.set(stateDoc,result.state);
       if(result.put?.length){
-        const existing=new Set(docs.map(d=>d.id));
-        const writes=new Map(INITIAL_CATALOG.filter(p=>!existing.has(p.id)).map(p=>[p.id,p]));
-        for(const p of result.put)writes.set(p.id,p);
-        for(const p of writes.values()){
+        for(const p of result.put){
           const {hangerEndY,baseClothLum,...doc}=p;
           tx.set(col.doc(p.id),{...doc,updatedAt:FieldValue.serverTimestamp()},{merge:true});
         }
