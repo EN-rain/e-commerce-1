@@ -170,29 +170,16 @@ service cloud.firestore {
       allow get: if isValidId(productId);
       allow list: if true;
 
-      allow create: if isVerified()
-        && isValidId(productId)
-        && isValidProduct(incoming())
-        && incoming().id == productId
-        && incoming().updatedAt == request.time
-        && isAdmin();
-
+      // Server-side catalog desk owns product identity, pricing, and creation.
+      // Firebase Admin SDK writes use IAM. Browser clients may change stock only.
+      allow create, delete: if false;
       allow update: if isVerified()
         && isValidId(productId)
         && isValidProduct(incoming())
         && incoming().id == existing().id
         && incoming().updatedAt == request.time
-        && (
-          // Action 1: Admin stock or catalog adjustment
-          isAdmin() ||
-          // Action 2: Verified shopper atomic purchase stock decrement
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['stockBySize', 'updatedAt'])
-            && isStockDecrementOnly(incoming().stockBySize, existing().stockBySize)
-          )
-        );
-
-      allow delete: if isValidId(productId) && isAdmin();
+        && incoming().diff(existing()).affectedKeys().hasOnly(['stockBySize', 'updatedAt'])
+        && (isAdmin() || isStockDecrementOnly(incoming().stockBySize, existing().stockBySize));
     }
 
     // --- Collection: /orders/{orderId} ---

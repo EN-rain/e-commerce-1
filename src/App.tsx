@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Lenis from 'lenis';
+import {CookieControls,CookieSettingsLink,measure} from './privacy/Controls';
 import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
 import { CollectionGrid } from './components/CollectionGrid';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -8,11 +9,12 @@ import { InventoryAdminView } from './components/InventoryAdminView';
 import { Navbar } from './components/Navbar';
 import { OrdersView } from './components/OrdersView';
 import { WardrobeRail } from './components/WardrobeRail';
-import { StoreProvider } from './context/StoreContext';
+import { StoreProvider, useStore } from './context/StoreContext';
 import type { GarmentCategory } from './data/catalog';
 import type { ActiveView } from './types';
 
 function SoraiaShell() {
+  const {isAdmin}=useStore();
   const [activeView, setActiveView] = useState<ActiveView>('storefront');
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<'All' | GarmentCategory>('All');
@@ -86,6 +88,11 @@ function SoraiaShell() {
     }
   };
 
+  const selectFromRail = useCallback((id:string|null)=>{
+    if(id!==null)measure('garment_inspection');
+    setSelectedProductId(id);
+  },[]);
+
   const inspectTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -95,6 +102,7 @@ function SoraiaShell() {
   }, []);
 
   const handleInspectFromGrid = (id: string) => {
+    measure('garment_inspection');
     if (inspectTimerRef.current !== null) {
       window.clearTimeout(inspectTimerRef.current);
       inspectTimerRef.current = null;
@@ -131,7 +139,7 @@ function SoraiaShell() {
           <>
             <WardrobeRail
               selectedProductId={selectedProductId}
-              onSelectProduct={setSelectedProductId}
+              onSelectProduct={selectFromRail}
               onOpenBag={() => setBagOpen(true)}
               categoryFilter={categoryFilter}
               onCategoryFilterChange={setCategoryFilter}
@@ -148,7 +156,7 @@ function SoraiaShell() {
           <OrdersView onBackToShop={() => handleNavigate('storefront', 'wardrobe-rail')} />
         )}
 
-        {activeView === 'inventory' && <InventoryAdminView />}
+        {isAdmin && activeView === 'inventory' && <InventoryAdminView />}
       </main>
 
       <footer className="border-t border-[#E6E6E2] bg-[#F7F7F5]">
@@ -173,18 +181,20 @@ function SoraiaShell() {
             >
               Orders
             </button>
-            <button
+            {isAdmin && <button
               type="button"
               onClick={() => handleNavigate('inventory')}
               className="hover:text-[#0D0D0D] transition-colors cursor-pointer"
             >
               Inventory
-            </button>
+            </button>}
+            <a href="/privacy-policy">Privacy policy</a><a href="/cookie-policy">Cookie policy</a><CookieSettingsLink />
             <span className="font-mono">© {new Date().getFullYear()} SORAIA</span>
           </div>
         </div>
       </footer>
 
+      <CookieControls showroom={activeView==='storefront'} />
       <CartCheckoutDrawer
         open={bagOpen}
         onClose={() => setBagOpen(false)}

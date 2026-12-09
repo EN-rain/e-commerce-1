@@ -1,9 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {measure} from '../privacy/Controls';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   collection,
   doc,
-  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -60,7 +60,6 @@ interface StoreContextValue {
   products: Product[];
   isFirestoreSynced: boolean;
   catalogLoading: boolean;
-  seedCatalogToFirestore: () => Promise<void>;
   adjustStock: (productId: string, size: GarmentSize, delta: number) => Promise<void>;
   restockAllCatalog: () => Promise<void>;
 
@@ -162,16 +161,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // Helper to strip client-only canvas rendering hints before Firestore writes (matches firestore.rules hasOnly)
-  const toFirestoreProductDoc = (item: Product) => {
-    const { hangerEndY: _h, baseClothLum: _b, ...rest } = item;
-    return rest;
-  };
+  const [catalogSource,setCatalogSource]=useState<'pending'|'legacy'|'local'|'firestore'>('pending');
+  useEffect(()=>{
+    let alive=true;
+    fetch('/api/catalog/mode').then(r=>r.json()).then(d=>{if(alive)setCatalogSource(['local','firestore'].includes(d.source)?d.source:'legacy')}).catch(()=>{if(alive)setCatalogSource('legacy')});
+    return ()=>{alive=false};
+  },[]);
+  useEffect(()=>{
+    if(catalogSource!=='local')return;
+    let alive=true;
+    const refresh=()=>{void fetch('/api/catalog/products',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json()}).then(d=>{
+      if(alive&&Array.isArray(d.products)){setProducts(d.products);setIsFirestoreSynced(false);setCatalogLoading(false)}
+    }).catch(()=>{if(alive)setCatalogLoading(false)})};
+    refresh();window.addEventListener('focus',refresh);
+    return ()=>{alive=false;window.removeEventListener('focus',refresh)};
+  },[catalogSource]);
+  useEffect(()=>{
+    const prices=new Map(products.map(p=>[p.id,p.priceUsd]));
+    setCart(prev=>prev.some(i=>prices.has(i.productId)&&prices.get(i.productId)!==i.unitPriceUsd)
+      ?prev.map(i=>({...i,unitPriceUsd:prices.get(i.productId)??i.unitPriceUsd})):prev);
+  },[products]);
 
   // 3. Live real-time inventory sync from Firestore /products (bounded query, zero PII)
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || catalogSource==='pending' || catalogSource==='local') return;
     const productsPath = 'products';
-    const q = query(collection(db, productsPath), orderBy('sortOrder', 'asc'), limit(24));
+    const q = query(collection(db, productsPath), orderBy('sortOrder', 'asc'), limit(500));
 
     const unsubscribe = onSnapshot(
       q,
@@ -206,7 +221,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     );
 
     return unsubscribe;
-  }, [authReady]);
+  }, [authReady,catalogSource]);
 
   // 4. Owner-scoped (or Admin-scoped) real-time /orders listener
   const uid = user?.uid ?? null;
@@ -273,54 +288,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return unsubscribe;
   }, [authReady, uid, isAdmin]);
 
-  const seedCatalogToFirestore = useCallback(async () => {
-    if (!auth.currentUser) {
-      throw new Error('Sign in as the studio administrator to sync catalog to Firestore.');
-    }
-    const productsPath = 'products';
-    try {
-      const batch = writeBatch(db);
-      for (const item of INITIAL_CATALOG) {
-        const ref = doc(db, productsPath, item.id);
-        batch.set(ref, {
-          ...toFirestoreProductDoc(item),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-      setIsFirestoreSynced(true);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, productsPath);
-    }
-  }, []);
-
-  const signInWithGoogle = useCallback(async () => {
-    const result = await signInWithPopup(auth, googleProvider);
-    const signedUser = result.user;
-
-    // Guarded one-time catalog seed triggered strictly by explicit Admin Sign-In action
-    if (
-      signedUser?.emailVerified &&
-      signedUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()
-    ) {
-      try {
-        const existingSnap = await getDocs(query(collection(db, 'products'), limit(1)));
-        if (existingSnap.empty) {
-          const batch = writeBatch(db);
-          for (const item of INITIAL_CATALOG) {
-            batch.set(doc(db, 'products', item.id), {
-              ...toFirestoreProductDoc(item),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          await batch.commit();
-        }
-      } catch {
-        // Non-blocking; admin can also trigger sync manually from Inventory view
-      }
-    }
-    return signedUser;
-  }, []);
+  const signInWithGoogle = useCallback(async () => (await signInWithPopup(auth, googleProvider)).user, []);
 
   const signOutUser = useCallback(async () => {
     await signOut(auth);
@@ -340,7 +308,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       try {
         // Ensure Firestore catalog exists before updating
         if (!isFirestoreSynced) {
-          await seedCatalogToFirestore();
+          throw new Error('Initialize the collection in the catalog desk before adjusting inventory.');
         }
 
         const nextStockVal = Math.max(0, Math.min(9999, (target.stockBySize[size] ?? 0) + delta));
@@ -373,7 +341,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
       }
     },
-    [isAdmin, isFirestoreSynced, products, seedCatalogToFirestore],
+    [isAdmin, isFirestoreSynced, products],
   );
 
   const restockAllCatalog = useCallback(async () => {
@@ -391,8 +359,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           L: Math.max(current.stockBySize.L, 10),
           XL: Math.max(current.stockBySize.XL, 6),
         };
-        batch.set(doc(db, 'products', item.id), {
-          ...toFirestoreProductDoc(item),
+        batch.update(doc(db, 'products', item.id), {
           stockBySize: replenished,
           updatedAt: serverTimestamp(),
         });
@@ -477,6 +444,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
         ];
       });
+      measure('item_added');
       return { ok: true };
     },
     [cart],
@@ -732,7 +700,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       products,
       isFirestoreSynced,
       catalogLoading,
-      seedCatalogToFirestore,
       adjustStock,
       restockAllCatalog,
       currency,
@@ -765,7 +732,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       products,
       isFirestoreSynced,
       catalogLoading,
-      seedCatalogToFirestore,
       adjustStock,
       restockAllCatalog,
       currency,

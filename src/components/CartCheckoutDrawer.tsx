@@ -113,6 +113,7 @@ export function CartCheckoutDrawer({ open, onClose, onViewOrders }: CartCheckout
       currency,
       items: cart.map((item) => ({
         productId: item.productId,
+        expectedPriceCents: Math.round(item.unitPriceUsd * 100),
         size: item.size,
         colorwayId: item.colorwayId,
         quantity: item.quantity,
@@ -206,6 +207,7 @@ export function CartCheckoutDrawer({ open, onClose, onViewOrders }: CartCheckout
           carrierId: selectedCarrierId,
           items: cart.map((i) => ({
             productId: i.productId,
+            expectedPriceCents: Math.round(i.unitPriceUsd * 100),
             size: i.size,
             colorwayId: i.colorwayId,
             quantity: i.quantity,
@@ -289,6 +291,7 @@ export function CartCheckoutDrawer({ open, onClose, onViewOrders }: CartCheckout
           carrierId: selectedCarrierId,
           items: cart.map((i) => ({
             productId: i.productId,
+            expectedPriceCents: Math.round(i.unitPriceUsd * 100),
             size: i.size,
             colorwayId: i.colorwayId,
             quantity: i.quantity,

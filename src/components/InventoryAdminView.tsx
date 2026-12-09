@@ -12,7 +12,6 @@ export function InventoryAdminView() {
     signInWithGoogle,
     products,
     isFirestoreSynced,
-    seedCatalogToFirestore,
     adjustStock,
     restockAllCatalog,
     orders,
@@ -84,27 +83,7 @@ export function InventoryAdminView() {
             </button>
           ) : isAdmin ? (
             <>
-              {!isFirestoreSynced && (
-                <button
-                  type="button"
-                  disabled={busyKey !== null}
-                  onClick={() =>
-                    void handleAction(
-                      'seed',
-                      seedCatalogToFirestore,
-                      'Studio catalog synced to Firebase Firestore.',
-                    )
-                  }
-                  className="px-4 py-2.5 text-xs font-medium bg-[#18181A] text-white hover:bg-[#2F2F33] disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer"
-                >
-                  {busyKey === 'seed' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  )}
-                  <span>Sync catalog to Firestore</span>
-                </button>
-              )}
+              {!isFirestoreSynced && <span>Initialize stock in the catalog desk first.</span>}
               <button
                 type="button"
                 disabled={busyKey !== null}
